@@ -514,6 +514,7 @@ body {
   font-size: 0.72rem;
   color: #64748b;
   text-transform: none;
+  padding-left: 5pt;
 }
 
 .stat-badge {
@@ -1438,6 +1439,43 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.invoice-modal-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.invoice-month-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--bg-main);
+  padding: 3px 5px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-color);
+}
+
+.invoice-month-nav-btn {
+  width: 26px;
+  height: 26px;
+}
+
+.invoice-month-label {
+  min-width: 58px;
+  text-align: center;
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  user-select: none;
+}
+
+.invoice-modal-tab-label {
+  padding: 0px 8px;
 }
 
 .modal-nav-tabs {

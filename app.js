@@ -198,27 +198,58 @@ function getWorkingDaysInMonth(year, month) {
 
 async function loadData() {
   updateStorageStatus('syncing', 'Načítám...');
-  try {
-    const res = await fetch('/api/data', { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      const tabsArray = Array.isArray(data) ? data : (data.tabs || []);
-      if (tabsArray.length > 0) {
-        state.tabs = tabsArray;
-        if (!state.tabs.some(t => t.id === state.activeTabId)) {
-          state.activeTabId = state.tabs[0].id;
+
+  const maxAttempts = 5;
+  const retryDelay = 30_000; // 30 sekund
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch('/api/data', { cache: 'no-store' });
+
+      if (res.ok) {
+        const data = await res.json();
+        const tabsArray = Array.isArray(data) ? data : (data.tabs || []);
+
+        if (tabsArray.length > 0) {
+          state.tabs = tabsArray;
+
+          if (!state.tabs.some(t => t.id === state.activeTabId)) {
+            state.activeTabId = state.tabs[0].id;
+          }
         }
+
+        isServerConnected = true;
+        updateStorageStatus('online', 'data.json připojen');
+        saveToLocalCache();
+        return;
       }
-      isServerConnected = true;
-      updateStorageStatus('online', 'data.json připojen');
-      saveToLocalCache();
-      return;
+
+      console.warn(
+        `Načtení dat selhalo (HTTP ${res.status}), ` +
+        `pokus ${attempt}/${maxAttempts}.`
+      );
+
+    } catch (err) {
+      console.warn(
+        `Backend server nedostupný, ` +
+        `pokus ${attempt}/${maxAttempts}:`,
+        err
+      );
     }
-  } catch (err) {
-    console.warn('Backend server nedostupný, používám localStorage fallback:', err);
+
+    // Po posledním neúspěšném pokusu už nečekáme.
+    if (attempt < maxAttempts) {
+      updateStorageStatus(
+        'syncing',
+        `Server nedostupný, další pokus za 30 s (${attempt}/${maxAttempts})`
+      );
+
+      await new Promise(resolve => setTimeout(resolve, retryDelay));
+    }
   }
 
-  // Fallback to localStorage
+  // Všech 5 pokusů selhalo – přechod na localStorage.
+  isServerConnected = false;
   loadFromLocalCache();
   updateStorageStatus('offline', 'Lokální režim');
 }
@@ -480,11 +511,6 @@ function renderHeaderStats() {
   document.getElementById('weekRangeDisplay').textContent =
     `Týden: ${monday.getDate()}. ${monday.getMonth() + 1}. – ${sunday.getDate()}. ${sunday.getMonth() + 1}. ${viewedYear}`;
 
-  const invoiceBtnText = document.getElementById('invoiceMonthBtnText');
-  if (invoiceBtnText) {
-    invoiceBtnText.textContent = `Fakturovat ${viewedMonth + 1}/${viewedYear}`;
-  }
-
   // Active Tab Events & Workload
   const currentTab = getActiveTab();
   const workloadPercent = (currentTab.workload !== undefined && currentTab.workload !== null) ? Number(currentTab.workload) : 100;
@@ -604,6 +630,7 @@ function renderCalendar() {
     const dayISO = formatDateISO(day);
     const isToday = dayISO === todayISO;
     const holiday = getHolidayForDate(dayISO);
+    const holidayName = holiday ? escapeHtml(holiday.name) : null;
 
     // Day total duration
     const dayEvents = events.filter(e => e.dayDate === dayISO);
@@ -614,7 +641,7 @@ function renderCalendar() {
     headerCell.innerHTML = `
       <span class="day-name">${DAY_NAMES[index]}</span>
       <div class="day-date-number">${day.getDate()}</div>
-      ${holiday ? `<span class="day-holiday-badge" title="${escapeHtml(holiday.name)}">🇨🇿 ${escapeHtml(holiday.name)}</span>` : ''}
+      ${holiday ? `<span class="day-holiday-badge" title="${holidayName}">🇨🇿 ${holidayName.length > 20 ? holidayName.substring(0, 20) + '...' : holidayName}</span>` : ''}
       <span class="day-total-hours">${dayMins > 0 ? formatDuration(dayMins) : '0h'}</span>
     `;
     daysHeadersContainer.appendChild(headerCell);
@@ -833,7 +860,12 @@ function bindGlobalEvents() {
 
   // Keyboard Navigation
   window.addEventListener('keydown', (e) => {
-    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
+    if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+    const isAnyModalOpen =
+      document.getElementById('invoiceModal').style.display === 'flex' ||
+      document.getElementById('eventModal').style.display === 'flex' ||
+      document.getElementById('tabRenameModal').style.display === 'flex';
+    if (isAnyModalOpen) return;
     if (e.key === 'ArrowLeft') {
       state.currentDate.setDate(state.currentDate.getDate() - 7);
       renderAll();
@@ -1444,31 +1476,30 @@ let invoicingState = {
   totalAmount: 0
 };
 
-async function openInvoiceModal() {
+function setInvoiceModalMonth(year, month) {
   const currentTab = getActiveTab();
   const tpl = getTabInvoiceTemplate(currentTab);
 
-  // Determine currently viewed year and month from state.currentDate
-  const currentDayOfWeek = new Date(state.currentDate);
-  const viewedYear = currentDayOfWeek.getFullYear();
-  const viewedMonth = currentDayOfWeek.getMonth(); // 0-indexed
-
-  invoicingState.year = viewedYear;
-  invoicingState.month = viewedMonth;
+  invoicingState.year = year;
+  invoicingState.month = month;
   invoicingState.tabId = currentTab.id;
 
-  // Set modal title
-  document.getElementById('invoiceModalTitle').textContent =
-    `Faktura za ${MONTH_NAMES[viewedMonth]} ${viewedYear} – ${currentTab.name}`;
-
-  // Switch to Issue tab by default
-  switchInvoiceModalTab('issue');
+  // Update header month label & tab name
+  const monthLabelEl = document.getElementById('invoiceMonthLabel');
+  if (monthLabelEl) {
+    monthLabelEl.textContent = `${month + 1}/${year}`;
+    monthLabelEl.title = `${MONTH_NAMES[month]} ${year}`;
+  }
+  const tabLabelEl = document.getElementById('invoiceModalTabLabel');
+  if (tabLabelEl) {
+    tabLabelEl.textContent = `${currentTab.name}`;
+  }
 
   // Compute total logged hours for this month in active tab
   const events = currentTab.events || [];
   const monthEvents = events.filter(evt => {
     const d = new Date(evt.dayDate);
-    return d.getFullYear() === viewedYear && d.getMonth() === viewedMonth;
+    return d.getFullYear() === year && d.getMonth() === month;
   });
   const totalMonthMins = monthEvents.reduce((acc, evt) => acc + (evt.durationMin || 0), 0);
   const totalMD = parseFloat(((totalMonthMins / 60) / 8).toFixed(2));
@@ -1476,8 +1507,8 @@ async function openInvoiceModal() {
   invoicingState.ratePerMD = Number(tpl.ratePerMD) || 4800;
 
   // Month-end calculation for Issue Date
-  // Last day of viewed month: new Date(year, month + 1, 0)
-  const lastDayOfMonth = new Date(viewedYear, viewedMonth + 1, 0);
+  // Last day of selected month: new Date(year, month + 1, 0)
+  const lastDayOfMonth = new Date(year, month + 1, 0);
   const issueDateISO = formatDateISO(lastDayOfMonth);
 
   // Due Date: issueDate + dueDays
@@ -1487,17 +1518,17 @@ async function openInvoiceModal() {
   const dueDateISO = formatDateISO(dueDate);
 
   // Default invoice number: e.g. 20260101
-  const monthStr2d = String(viewedMonth + 1).padStart(2, '0');
-  const defaultInvoiceNumber = `${viewedYear}${monthStr2d}01`;
+  const monthStr2d = String(month + 1).padStart(2, '0');
+  const defaultInvoiceNumber = `${year}${monthStr2d}01`;
 
   // Item description from template
-  const mesicCz = CZECH_MONTHS_LOCATIVE[viewedMonth] || MONTH_NAMES[viewedMonth].toLowerCase();
+  const mesicCz = CZECH_MONTHS_LOCATIVE[month] || MONTH_NAMES[month].toLowerCase();
   let itemDesc = tpl.itemTemplate || DEFAULT_INVOICE_TEMPLATE.itemTemplate;
   itemDesc = itemDesc
     .replace(/{mesic_cz}/g, mesicCz)
     .replace(/{mesic_2d}/g, monthStr2d)
-    .replace(/{mesic}/g, String(viewedMonth + 1))
-    .replace(/{rok}/g, String(viewedYear));
+    .replace(/{mesic}/g, String(month + 1))
+    .replace(/{rok}/g, String(year));
 
   // Populate Issue Form inputs
   document.getElementById('invFormNumber').value = defaultInvoiceNumber;
@@ -1510,11 +1541,38 @@ async function openInvoiceModal() {
   document.getElementById('invFormRate').value = invoicingState.ratePerMD;
   document.getElementById('invFormIncludeQr').checked = (tpl.includeQr !== false);
 
+  // Recalculate and update preview
+  updateInvoiceCalculationsAndFilename();
+}
+
+function changeInvoiceMonth(delta) {
+  let month = invoicingState.month + delta;
+  let year = invoicingState.year;
+  if (month < 0) {
+    month = 11;
+    year -= 1;
+  } else if (month > 11) {
+    month = 0;
+    year += 1;
+  }
+  setInvoiceModalMonth(year, month);
+}
+
+async function openInvoiceModal() {
+  const currentTab = getActiveTab();
+  const tpl = getTabInvoiceTemplate(currentTab);
+
+  // Determine currently viewed year and month from state.currentDate
+  const currentDayOfWeek = new Date(state.currentDate);
+  const viewedYear = currentDayOfWeek.getFullYear();
+  const viewedMonth = currentDayOfWeek.getMonth(); // 0-indexed
+
   // Populate Template Form inputs
   populateTemplateForm(tpl);
 
-  // Recalculate and update preview
-  updateInvoiceCalculationsAndFilename();
+  // Load month data and switch to Issue tab by default
+  setInvoiceModalMonth(viewedYear, viewedMonth);
+  switchInvoiceModalTab('issue');
 
   // Show Modal
   document.getElementById('invoiceModal').style.display = 'flex';
@@ -1859,6 +1917,16 @@ function setupInvoiceModalEvents() {
   const invoiceBtn = document.getElementById('invoiceMonthBtn');
   if (invoiceBtn) {
     invoiceBtn.addEventListener('click', openInvoiceModal);
+  }
+
+  // Month switcher buttons in modal header
+  const prevMonthBtn = document.getElementById('invoicePrevMonthBtn');
+  if (prevMonthBtn) {
+    prevMonthBtn.addEventListener('click', () => changeInvoiceMonth(-1));
+  }
+  const nextMonthBtn = document.getElementById('invoiceNextMonthBtn');
+  if (nextMonthBtn) {
+    nextMonthBtn.addEventListener('click', () => changeInvoiceMonth(1));
   }
 
   // Close buttons

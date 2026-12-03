@@ -422,6 +422,11 @@
                   <div class="invoice-total-amount" id="invFormTotalDisplay">0,00 Kč</div>
                 </div>
               </div>
+
+              <div class="form-group">
+                <label for="invFormNote">Poznámka na faktuře (volitelná)</label>
+                <textarea id="invFormNote" class="form-textarea" rows="2" placeholder="Volný text zobrazený na faktuře vlevo vedle QR kódu..."></textarea>
+              </div>
             </div>
 
             <!-- Preview Toggle & Container -->
@@ -536,8 +541,13 @@
                       <div class="inv-total-val" id="invPreviewGrandTotal">50 000,00</div>
                     </div>
                   </div>
-                  <div class="inv-qr-code-wrapper" id="invPreviewQrWrapper">
-                    <img id="invPreviewQrCode" class="inv-qr-code-img" alt="QR Platba" crossorigin="anonymous">
+                  <div class="inv-bottom-note-qr-row">
+                    <div class="inv-note-wrapper" id="invPreviewNoteWrapper" style="display: none;">
+                      <div class="inv-note-text" id="invPreviewNoteText"></div>
+                    </div>
+                    <div class="inv-qr-code-wrapper" id="invPreviewQrWrapper">
+                      <img id="invPreviewQrCode" class="inv-qr-code-img" alt="QR Platba" crossorigin="anonymous">
+                    </div>
                   </div>
 
                   <div class="inv-footer-line"></div>

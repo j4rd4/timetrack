@@ -1570,6 +1570,12 @@ async function openInvoiceModal() {
   // Populate Template Form inputs
   populateTemplateForm(tpl);
 
+  // Reset optional invoice note when opening modal
+  const noteInput = document.getElementById('invFormNote');
+  if (noteInput) {
+    noteInput.value = '';
+  }
+
   // Load month data and switch to Issue tab by default
   setInvoiceModalMonth(viewedYear, viewedMonth);
   switchInvoiceModalTab('issue');
@@ -1705,6 +1711,21 @@ function updateInvoicePreviewDOM() {
       }
     } else {
       qrWrapper.style.display = 'none';
+    }
+  }
+
+  // Note on Invoice (left of QR code)
+  const noteInput = document.getElementById('invFormNote');
+  const noteWrapper = document.getElementById('invPreviewNoteWrapper');
+  const noteTextEl = document.getElementById('invPreviewNoteText');
+  if (noteWrapper && noteTextEl) {
+    const noteText = noteInput ? noteInput.value.trim() : '';
+    if (noteText) {
+      noteTextEl.textContent = noteInput.value;
+      noteWrapper.style.display = 'block';
+    } else {
+      noteTextEl.textContent = '';
+      noteWrapper.style.display = 'none';
     }
   }
 }
@@ -1960,6 +1981,13 @@ function setupInvoiceModalEvents() {
   const qrCheck = document.getElementById('invFormIncludeQr');
   if (qrCheck) {
     qrCheck.addEventListener('change', updateInvoicePreviewDOM);
+  }
+
+  // Invoice Note live preview listener
+  const noteInput = document.getElementById('invFormNote');
+  if (noteInput) {
+    noteInput.addEventListener('input', updateInvoicePreviewDOM);
+    noteInput.addEventListener('change', updateInvoicePreviewDOM);
   }
 
   // Overwrite checkbox listener

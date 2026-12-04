@@ -62,6 +62,7 @@ let state = {
     { id: 'tab-2', name: 'Projekt B', events: [] }
   ],
   activeTabId: 'tab-1',
+  viewMode: 'calendar', // 'calendar' | 'overview'
   currentDate: new Date(), // Selected week reference
   defaultEventType: 'work',
   workingHoursPerDay: 8
@@ -395,18 +396,39 @@ function getWeekDays(mondayDate) {
 // ==========================================
 function renderAll() {
   renderTabs();
-  renderHeaderStats();
-  renderCalendar();
-  updateCurrentTimeIndicator();
+  const isOverview = state.viewMode === 'overview';
+  const dashboardHeader = document.getElementById('dashboardHeader');
+  const legendBar = document.getElementById('legendBar');
+  const calendarWrapper = document.getElementById('calendarWrapper');
+  const overviewWrapper = document.getElementById('overviewWrapper');
+
+  if (dashboardHeader) dashboardHeader.style.display = isOverview ? 'none' : '';
+  if (legendBar) legendBar.style.display = isOverview ? 'none' : '';
+  if (calendarWrapper) calendarWrapper.style.display = isOverview ? 'none' : '';
+  if (overviewWrapper) overviewWrapper.style.display = isOverview ? 'flex' : 'none';
+
+  if (isOverview) {
+    renderOverview();
+  } else {
+    renderHeaderStats();
+    renderCalendar();
+    updateCurrentTimeIndicator();
+  }
 }
 
 function renderTabs() {
+  const overviewBtn = document.getElementById('overviewTabBtn');
+  if (overviewBtn) {
+    overviewBtn.classList.toggle('active', state.viewMode === 'overview');
+  }
+
   const tabsList = document.getElementById('tabsList');
   tabsList.innerHTML = '';
 
   state.tabs.forEach(tab => {
     const tabEl = document.createElement('div');
-    tabEl.className = `tab-item ${tab.id === state.activeTabId ? 'active' : ''}`;
+    const isTabActive = state.viewMode !== 'overview' && tab.id === state.activeTabId;
+    tabEl.className = `tab-item ${isTabActive ? 'active' : ''}`;
     tabEl.dataset.tabId = tab.id;
 
     const canDelete = state.tabs.length > 1;
@@ -443,6 +465,7 @@ function renderTabs() {
     // Switch tab (ignore clicks on menu button or dropdown)
     tabEl.addEventListener('click', (e) => {
       if (e.target.closest('.tab-menu-btn') || e.target.closest('.tab-dropdown-menu')) return;
+      state.viewMode = 'calendar';
       state.activeTabId = tab.id;
       renderAll();
     });
@@ -830,6 +853,42 @@ function bindGlobalEvents() {
     });
   });
 
+  // Overview Tab & Controls
+  const overviewTabBtn = document.getElementById('overviewTabBtn');
+  if (overviewTabBtn) {
+    overviewTabBtn.addEventListener('click', () => {
+      closeAllTabDropdowns();
+      state.viewMode = 'overview';
+      renderAll();
+    });
+  }
+
+  const overviewPrevYearBtn = document.getElementById('overviewPrevYearBtn');
+  if (overviewPrevYearBtn) {
+    overviewPrevYearBtn.addEventListener('click', () => {
+      overviewState.showAllYears = false;
+      overviewState.year -= 1;
+      renderOverview();
+    });
+  }
+
+  const overviewNextYearBtn = document.getElementById('overviewNextYearBtn');
+  if (overviewNextYearBtn) {
+    overviewNextYearBtn.addEventListener('click', () => {
+      overviewState.showAllYears = false;
+      overviewState.year += 1;
+      renderOverview();
+    });
+  }
+
+  const overviewAllYearsBtn = document.getElementById('overviewAllYearsBtn');
+  if (overviewAllYearsBtn) {
+    overviewAllYearsBtn.addEventListener('click', () => {
+      overviewState.showAllYears = !overviewState.showAllYears;
+      renderOverview();
+    });
+  }
+
   // Add Tab Button
   document.getElementById('addTabBtn').addEventListener('click', createNewTab);
 
@@ -861,6 +920,7 @@ function bindGlobalEvents() {
   // Keyboard Navigation
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA') return;
+    if (state.viewMode === 'overview') return;
     const isAnyModalOpen =
       document.getElementById('invoiceModal').style.display === 'flex' ||
       document.getElementById('eventModal').style.display === 'flex' ||
@@ -1172,6 +1232,7 @@ function createNewTab() {
     events: []
   };
   state.tabs.push(newTab);
+  state.viewMode = 'calendar';
   state.activeTabId = newTab.id;
   saveData();
   renderAll();
@@ -2024,6 +2085,459 @@ function setupInvoiceModalEvents() {
   // Generate button
   document.getElementById('invoiceGenerateBtn').addEventListener('click', generateAndSaveInvoice);
 }
+
+// ==========================================
+// Cross-Tab Income & Statistics Overview
+// ==========================================
+const OVERVIEW_TAB_COLORS = ['#6366f1', '#10b981', '#06b6d4', '#f59e0b', '#ec4899', '#8b5cf6', '#3b82f6', '#14b8a6'];
+const SHORT_MONTH_NAMES = ['Led', 'Úno', 'Bře', 'Dub', 'Kvě', 'Čvn', 'Čvc', 'Srp', 'Zář', 'Říj', 'Lis', 'Pro'];
+
+let overviewState = {
+  year: new Date().getFullYear(),
+  showAllYears: false
+};
+
+function getEventYearMonth(dayDate) {
+  if (typeof dayDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dayDate)) {
+    const [y, m] = dayDate.split('-').map(Number);
+    return { year: y, month: m - 1 };
+  }
+  const d = new Date(dayDate);
+  return { year: d.getFullYear(), month: d.getMonth() };
+}
+
+function formatCompactCzk(amount) {
+  if (amount <= 0) return '';
+  if (amount >= 1000000) return `${(amount / 1000000).toFixed(1).replace('.', ',')} mil.`;
+  if (amount >= 10000) return `${Math.round(amount / 1000)} tis.`;
+  return `${Math.round(amount).toLocaleString('cs-CZ')}`;
+}
+
+function computeOverviewData() {
+  const { year: targetYear, showAllYears } = overviewState;
+  const tabSummaries = [];
+  const monthlyMap = new Map();
+  const typeTotals = { work: 0, meeting: 0, off: 0, sick: 0 };
+
+  let allTimeIncome = 0;
+  let allTimeMins = 0;
+
+  state.tabs.forEach((tab, idx) => {
+    const color = OVERVIEW_TAB_COLORS[idx % OVERVIEW_TAB_COLORS.length];
+    const tpl = tab.invoiceTemplate || {};
+    const ratePerMD = Number(tpl.ratePerMD ?? DEFAULT_INVOICE_TEMPLATE.ratePerMD) || 0;
+    const clientCode = tpl.clientCode ?? DEFAULT_INVOICE_TEMPLATE.clientCode ?? '';
+    const customerName = tpl.customer?.name ?? DEFAULT_INVOICE_TEMPLATE.customer.name ?? '';
+
+    const allBuckets = new Map();
+    const periodBuckets = new Map();
+    let periodMins = 0;
+    let periodEventsCount = 0;
+
+    (tab.events || []).forEach(evt => {
+      const mins = evt.durationMin || 0;
+      const { year, month } = getEventYearMonth(evt.dayDate);
+      if (isNaN(year) || isNaN(month)) return;
+      const key = `${year}-${String(month + 1).padStart(2, '0')}`;
+
+      allBuckets.set(key, (allBuckets.get(key) || 0) + mins);
+
+      if (showAllYears || year === targetYear) {
+        periodMins += mins;
+        periodEventsCount += 1;
+        periodBuckets.set(key, {
+          year,
+          month,
+          mins: (periodBuckets.get(key)?.mins || 0) + mins
+        });
+        if (typeTotals[evt.type] !== undefined) {
+          typeTotals[evt.type] += mins;
+        }
+      }
+    });
+
+    allBuckets.forEach(mins => {
+      const md = parseFloat(((mins / 60) / 8).toFixed(2));
+      allTimeMins += mins;
+      allTimeIncome += md * ratePerMD;
+    });
+
+    let periodMD = 0;
+    let periodIncome = 0;
+
+    periodBuckets.forEach((bucket, key) => {
+      const md = parseFloat(((bucket.mins / 60) / 8).toFixed(2));
+      const income = md * ratePerMD;
+      periodMD += md;
+      periodIncome += income;
+
+      if (!monthlyMap.has(key)) {
+        monthlyMap.set(key, {
+          key,
+          year: bucket.year,
+          month: bucket.month,
+          totalMins: 0,
+          totalMD: 0,
+          totalIncome: 0,
+          byTab: []
+        });
+      }
+      const mEntry = monthlyMap.get(key);
+      mEntry.totalMins += bucket.mins;
+      mEntry.totalMD += md;
+      mEntry.totalIncome += income;
+      mEntry.byTab.push({
+        tabId: tab.id,
+        name: tab.name,
+        color,
+        mins: bucket.mins,
+        md,
+        income
+      });
+    });
+
+    tabSummaries.push({
+      id: tab.id,
+      name: tab.name,
+      color,
+      clientCode,
+      customerName,
+      ratePerMD,
+      workload: (tab.workload !== undefined && tab.workload !== null) ? Number(tab.workload) : 100,
+      mins: periodMins,
+      md: periodMD,
+      income: periodIncome,
+      eventsCount: periodEventsCount
+    });
+  });
+
+  const totalIncome = tabSummaries.reduce((sum, t) => sum + t.income, 0);
+  const totalMD = tabSummaries.reduce((sum, t) => sum + t.md, 0);
+  const totalMins = tabSummaries.reduce((sum, t) => sum + t.mins, 0);
+  const totalEventsCount = tabSummaries.reduce((sum, t) => sum + t.eventsCount, 0);
+
+  return {
+    tabSummaries,
+    monthlyMap,
+    typeTotals,
+    totalIncome,
+    totalMD,
+    totalMins,
+    totalEventsCount,
+    allTimeIncome,
+    allTimeMins
+  };
+}
+
+function renderOverview() {
+  const data = computeOverviewData();
+
+  // Update header controls
+  const yearLabel = document.getElementById('overviewYearLabel');
+  const yearSwitcher = document.getElementById('overviewYearSwitcher');
+  const allYearsBtn = document.getElementById('overviewAllYearsBtn');
+  if (yearLabel) yearLabel.textContent = String(overviewState.year);
+  if (yearSwitcher) yearSwitcher.classList.toggle('dimmed', overviewState.showAllYears);
+  if (allYearsBtn) allYearsBtn.classList.toggle('active', overviewState.showAllYears);
+
+  renderOverviewKpis(data);
+  renderOverviewChartAndMonthlyTable(data);
+  renderOverviewTabsTable(data);
+  renderOverviewTypeBreakdown(data);
+}
+
+function renderOverviewKpis(data, referenceDate = new Date()) {
+  const container = document.getElementById('overviewKpiGrid');
+  if (!container) return;
+
+  const currentYear = referenceDate.getFullYear();
+  const currentMonth = referenceDate.getMonth();
+  const completedActiveMonths = Array.from(data.monthlyMap.values()).filter(m =>
+    m.totalMins > 0 && (m.year < currentYear || (m.year === currentYear && m.month < currentMonth))
+  );
+  const completedMonthsCount = completedActiveMonths.length;
+  const completedIncome = completedActiveMonths.reduce((sum, m) => sum + m.totalIncome, 0);
+  const avgMonthlyIncome = completedMonthsCount > 0 ? completedIncome / completedMonthsCount : 0;
+  const avgMonthlySubtext = completedMonthsCount > 0
+    ? `Průměr za ${completedMonthsCount} ${completedMonthsCount === 1 ? 'ukončený měsíc' : (completedMonthsCount >= 2 && completedMonthsCount <= 4 ? 'ukončené měsíce' : 'ukončených měsíců')}`
+    : 'Zatím bez ukončeného měsíce';
+  const avgRatePerMD = data.totalMD > 0 ? data.totalIncome / data.totalMD : 0;
+  const sortedByIncome = [...data.tabSummaries].sort((a, b) => b.income - a.income || b.mins - a.mins);
+  const topTab = sortedByIncome[0];
+  const topShare = (topTab && data.totalIncome > 0) ? Math.round((topTab.income / data.totalIncome) * 100) : 0;
+  const activeTabsCount = data.tabSummaries.filter(t => t.mins > 0).length;
+
+  const periodLabel = overviewState.showAllYears ? 'Celkový příjem (všechny roky)' : `Příjem za rok ${overviewState.year}`;
+  const subIncome = overviewState.showAllYears
+    ? `Napříč ${activeTabsCount} aktivními záložkami`
+    : `Celkem za všechny roky: ${formatCzechCurrency(data.allTimeIncome)} Kč`;
+
+  container.innerHTML = `
+    <div class="overview-kpi-card highlight">
+      <div class="overview-kpi-label">${escapeHtml(periodLabel)}</div>
+      <div class="overview-kpi-value">${formatCzechCurrency(data.totalIncome)} Kč</div>
+      <div class="overview-kpi-sub">${escapeHtml(subIncome)}</div>
+    </div>
+    <div class="overview-kpi-card">
+      <div class="overview-kpi-label">Průměrný měsíční příjem</div>
+      <div class="overview-kpi-value">${formatCzechCurrency(avgMonthlyIncome)} Kč</div>
+      <div class="overview-kpi-sub">${escapeHtml(avgMonthlySubtext)}</div>
+    </div>
+    <div class="overview-kpi-card">
+      <div class="overview-kpi-label">Odpracováno celkem</div>
+      <div class="overview-kpi-value">${data.totalMD.toFixed(2).replace('.', ',')} MD</div>
+      <div class="overview-kpi-sub">${formatDuration(data.totalMins)} (${data.totalEventsCount} záznamů)${avgRatePerMD > 0 ? ` • Ø ${formatCzechCurrency(avgRatePerMD)} Kč/MD` : ''}</div>
+    </div>
+    <div class="overview-kpi-card">
+      <div class="overview-kpi-label">Největší podíl na příjmu</div>
+      <div class="overview-kpi-value">${topTab && topTab.mins > 0 ? escapeHtml(topTab.name) : '—'}</div>
+      <div class="overview-kpi-sub">${topTab && topTab.mins > 0 ? `${formatCzechCurrency(topTab.income)} Kč (${topShare} %)` : 'Zatím bez záznamů v období'}</div>
+    </div>
+  `;
+}
+
+function renderOverviewChartAndMonthlyTable(data) {
+  const legendEl = document.getElementById('overviewTabsLegend');
+  const chartEl = document.getElementById('overviewMonthlyChart');
+  const tableEl = document.getElementById('overviewMonthlyTable');
+  const subtitleEl = document.getElementById('overviewChartSubtitle');
+  if (!legendEl || !chartEl || !tableEl) return;
+
+  if (subtitleEl) {
+    subtitleEl.textContent = overviewState.showAllYears
+      ? 'Měsíční přehled napříč všemi roky'
+      : `Měsíční přehled za rok ${overviewState.year}`;
+  }
+
+  legendEl.innerHTML = data.tabSummaries.map(tab => `
+    <span class="overview-legend-item">
+      <span class="overview-legend-dot" style="background:${tab.color}"></span>
+      <span>${escapeHtml(tab.name)}</span>
+    </span>
+  `).join('');
+
+  // Build chart columns
+  let chartBuckets = [];
+  if (overviewState.showAllYears) {
+    chartBuckets = Array.from(data.monthlyMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+  } else {
+    for (let m = 0; m < 12; m++) {
+      const key = `${overviewState.year}-${String(m + 1).padStart(2, '0')}`;
+      chartBuckets.push(data.monthlyMap.get(key) || {
+        key,
+        year: overviewState.year,
+        month: m,
+        totalMins: 0,
+        totalMD: 0,
+        totalIncome: 0,
+        byTab: []
+      });
+    }
+  }
+
+  if (chartBuckets.length === 0) {
+    chartEl.innerHTML = '<div class="overview-empty" style="width:100%;">V tomto období nejsou žádné zaznamenané hodiny.</div>';
+    tableEl.innerHTML = '';
+    return;
+  }
+
+  const maxIncome = Math.max(...chartBuckets.map(b => b.totalIncome), 0);
+  const useMinsFallback = maxIncome === 0;
+  const maxMetric = useMinsFallback ? Math.max(...chartBuckets.map(b => b.totalMins), 1) : maxIncome;
+
+  chartEl.innerHTML = chartBuckets.map(bucket => {
+    const metricVal = useMinsFallback ? bucket.totalMins : bucket.totalIncome;
+    const heightPct = metricVal > 0 ? Math.max(4, Math.round((metricVal / maxMetric) * 100)) : 0;
+    const label = overviewState.showAllYears
+      ? `${bucket.month + 1}/${String(bucket.year).slice(-2)}`
+      : SHORT_MONTH_NAMES[bucket.month];
+    const topLabel = useMinsFallback
+      ? (bucket.totalMins > 0 ? formatDuration(bucket.totalMins) : '')
+      : formatCompactCzk(bucket.totalIncome);
+
+    const tooltipLines = [`${MONTH_NAMES[bucket.month]} ${bucket.year}: ${formatCzechCurrency(bucket.totalIncome)} Kč (${bucket.totalMD.toFixed(2)} MD)`];
+    bucket.byTab.forEach(t => {
+      tooltipLines.push(`• ${t.name}: ${formatCzechCurrency(t.income)} Kč (${t.md.toFixed(2)} MD)`);
+    });
+
+    const segmentsHtml = bucket.byTab.map(seg => {
+      const segVal = useMinsFallback ? seg.mins : seg.income;
+      const segPct = metricVal > 0 ? (segVal / metricVal) * heightPct : 0;
+      return `<div class="overview-bar-seg" style="height:${segPct}%; background:${seg.color};"></div>`;
+    }).join('');
+
+    return `
+      <div class="overview-bar-col ${bucket.totalMins > 0 ? 'has-data' : ''}" title="${escapeHtml(tooltipLines.join('\n'))}">
+        <div class="overview-bar-amount">${escapeHtml(topLabel)}</div>
+        <div class="overview-bar-track">${segmentsHtml}</div>
+        <div class="overview-bar-label">${escapeHtml(label)}</div>
+      </div>
+    `;
+  }).join('');
+
+  // Monthly table (only months with data, newest first)
+  const activeMonths = Array.from(data.monthlyMap.values())
+    .filter(m => m.totalMins > 0)
+    .sort((a, b) => b.key.localeCompare(a.key));
+
+  if (activeMonths.length === 0) {
+    tableEl.innerHTML = '<div class="overview-empty">Pro zvolené období nejsou evidovány žádné odpracované hodiny.</div>';
+    return;
+  }
+
+  const rowsHtml = activeMonths.map(bucket => {
+    const pills = bucket.byTab
+      .filter(t => t.mins > 0)
+      .map(t => `
+        <span class="overview-month-pill">
+          <span class="overview-legend-dot" style="background:${t.color}; width:7px; height:7px;"></span>
+          <span>${escapeHtml(t.name)}: ${formatCzechCurrency(t.income)} Kč</span>
+        </span>
+      `).join('');
+
+    return `
+      <tr>
+        <td><strong>${MONTH_NAMES[bucket.month]} ${bucket.year}</strong></td>
+        <td><div class="overview-month-pills">${pills}</div></td>
+        <td class="num">${formatDuration(bucket.totalMins)}</td>
+        <td class="num">${bucket.totalMD.toFixed(2).replace('.', ',')} MD</td>
+        <td class="num"><strong>${formatCzechCurrency(bucket.totalIncome)} Kč</strong></td>
+      </tr>
+    `;
+  }).join('');
+
+  tableEl.innerHTML = `
+    <table class="overview-table">
+      <thead>
+        <tr>
+          <th>Měsíc</th>
+          <th>Rozdělení po projektech</th>
+          <th class="num">Čas</th>
+          <th class="num">MD</th>
+          <th class="num">Příjem</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">Celkem</td>
+          <td class="num">${formatDuration(data.totalMins)}</td>
+          <td class="num">${data.totalMD.toFixed(2).replace('.', ',')} MD</td>
+          <td class="num">${formatCzechCurrency(data.totalIncome)} Kč</td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+}
+
+function renderOverviewTabsTable(data) {
+  const container = document.getElementById('overviewTabsTable');
+  if (!container) return;
+
+  const sortedTabs = [...data.tabSummaries].sort((a, b) => b.income - a.income || b.mins - a.mins);
+
+  const rowsHtml = sortedTabs.map(tab => {
+    const sharePct = data.totalIncome > 0
+      ? Math.round((tab.income / data.totalIncome) * 100)
+      : (data.totalMins > 0 ? Math.round((tab.mins / data.totalMins) * 100) : 0);
+
+    const metaParts = [];
+    if (tab.clientCode) metaParts.push(tab.clientCode);
+    if (tab.customerName) metaParts.push(tab.customerName);
+
+    return `
+      <tr class="clickable" data-overview-tab-id="${escapeHtml(tab.id)}" title="Přejít na záložku ${escapeHtml(tab.name)}">
+        <td>
+          <div class="overview-tab-cell">
+            <span class="overview-legend-dot" style="background:${tab.color}"></span>
+            <div>
+              <div><strong>${escapeHtml(tab.name)}</strong></div>
+              ${metaParts.length > 0 ? `<div class="overview-tab-meta">${escapeHtml(metaParts.join(' • '))}</div>` : ''}
+            </div>
+          </div>
+        </td>
+        <td class="num">${formatCzechCurrency(tab.ratePerMD)} Kč</td>
+        <td class="num">
+          <div>${formatDuration(tab.mins)}</div>
+          <div class="overview-tab-meta">${tab.md.toFixed(2).replace('.', ',')} MD</div>
+        </td>
+        <td class="num">
+          <div class="overview-share-wrap">
+            <div class="overview-share-bar">
+              <div class="overview-share-fill" style="width:${sharePct}%; background:${tab.color};"></div>
+            </div>
+            <span>${sharePct} %</span>
+          </div>
+        </td>
+        <td class="num"><strong>${formatCzechCurrency(tab.income)} Kč</strong></td>
+      </tr>
+    `;
+  }).join('');
+
+  container.innerHTML = `
+    <table class="overview-table">
+      <thead>
+        <tr>
+          <th>Záložka</th>
+          <th class="num">Sazba / MD</th>
+          <th class="num">Odpracováno</th>
+          <th class="num">Podíl</th>
+          <th class="num">Příjem</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="2">Celkem (${sortedTabs.length})</td>
+          <td class="num">${formatDuration(data.totalMins)} (${data.totalMD.toFixed(2).replace('.', ',')} MD)</td>
+          <td class="num">100 %</td>
+          <td class="num">${formatCzechCurrency(data.totalIncome)} Kč</td>
+        </tr>
+      </tfoot>
+    </table>
+  `;
+
+  container.querySelectorAll('tr[data-overview-tab-id]').forEach(row => {
+    row.addEventListener('click', () => {
+      state.viewMode = 'calendar';
+      state.activeTabId = row.dataset.overviewTabId;
+      renderAll();
+    });
+  });
+}
+
+function renderOverviewTypeBreakdown(data) {
+  const container = document.getElementById('overviewTypeBreakdown');
+  if (!container) return;
+
+  if (data.totalMins === 0) {
+    container.innerHTML = '<div class="overview-empty">Žádné záznamy k zobrazení.</div>';
+    return;
+  }
+
+  container.innerHTML = Object.keys(EVENT_TYPES).map(typeKey => {
+    const cfg = EVENT_TYPES[typeKey];
+    const mins = data.typeTotals[typeKey] || 0;
+    const pct = data.totalMins > 0 ? Math.round((mins / data.totalMins) * 100) : 0;
+    const md = ((mins / 60) / 8).toFixed(2).replace('.', ',');
+
+    return `
+      <div class="overview-type-row">
+        <div class="overview-type-top">
+          <span class="overview-type-name">
+            <span class="overview-legend-dot" style="background:${cfg.color}"></span>
+            <span>${escapeHtml(cfg.label)}</span>
+          </span>
+          <span class="overview-type-stats">${formatDuration(mins)} (${md} MD) • ${pct} %</span>
+        </div>
+        <div class="overview-type-track">
+          <div class="overview-type-fill" style="width:${pct}%; background:${cfg.color};"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
 function exportData() {
   const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(state.tabs, null, 2));
   const downloadAnchor = document.createElement('a');
@@ -2044,6 +2558,7 @@ function importData(e) {
       const parsed = JSON.parse(event.target.result);
       if (Array.isArray(parsed) && parsed.length > 0) {
         state.tabs = parsed;
+        state.viewMode = 'calendar';
         state.activeTabId = parsed[0].id;
         saveData();
         renderAll();

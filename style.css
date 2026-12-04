@@ -456,6 +456,12 @@ body {
   color: var(--text-primary);
 }
 
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
 .week-navigation {
   display: flex;
   align-items: center;
